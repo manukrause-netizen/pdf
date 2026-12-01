@@ -28,6 +28,10 @@ h2{font-size:13px;font-weight:400;color:var(--sub);text-transform:uppercase;lett
 .row .name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tag{flex:none;font-size:12px;font-weight:600;padding:2px 7px;border-radius:6px;background:var(--fill);color:var(--sub);text-transform:uppercase}
 .st{flex:none;font-size:14px;color:var(--sub);white-space:nowrap}.st.ok{color:var(--ok)}.st.err{color:var(--red)}
+.grip{flex:none;width:32px;height:32px;margin-right:-8px;display:grid;place-items:center;color:var(--sub);font-size:22px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:6px}
+.grip:focus-visible{outline:2px solid var(--acc)}
+.row.lift{z-index:2;background:var(--card);box-shadow:0 6px 20px rgba(0,0,0,.18);cursor:grabbing}
+.row.lift:before,.row.lift+.row:before{opacity:0}
 .minus{flex:none;width:22px;height:22px;border-radius:50%;border:0;background:#ff3b30;color:#fff;font-size:18px;line-height:20px;cursor:pointer;padding:0}
 .drop{border:1.5px dashed var(--sep);border-radius:12px;padding:30px 20px;text-align:center;color:var(--sub);background:var(--card);cursor:pointer;margin-top:24px}
 .drop b{display:block;color:var(--acc);font-size:19px;margin-bottom:4px}
@@ -63,7 +67,7 @@ select{font:inherit;color:var(--sub);background:none;border:0;text-align:right;t
   <div id="filesWrap" hidden>
     <h2>Dateien</h2>
     <div class="list" id="files"></div>
-    <p class="foot">Namen antippen zum Ändern.</p>
+    <p class="foot">Namen antippen zum Ändern.<span id="reorderHint" hidden> Reihenfolge: am Griff ≡ ziehen – so werden die Dateien auch zusammengefügt.</span></p>
     <h2>Ausgabe</h2>
     <div class="list">
       <label class="row"><span class="name">Alles in eine PDF-Datei</span><input type="checkbox" class="sw" id="merge" checked></label>
@@ -131,7 +135,9 @@ function render() {
   $('filesWrap').hidden = !files.length;
   $('files').innerHTML = files.map((x, i) => `<div class="row"><button class="minus" data-i="${i}" aria-label="Entfernen">−</button>
     <span class="tag">${esc(x.kind || ext(x.f.name) || '?')}</span>${x.kind ? `<input class="t nm" data-i="${i}" value="${esc(x.out)}" placeholder="${esc(base(x.f.name))}" title="Name der PDF-Datei"><span class="st">.pdf</span>` : `<span class="name">${esc(x.f.name)}</span>`}
-    <span class="st ${x.cls || (x.kind ? '' : 'err')}">${esc(x.state)}</span></div>`).join('');
+    <span class="st ${x.cls || (x.kind ? '' : 'err')}">${esc(x.state)}</span>${files.length > 1 ? `<span class="grip" data-i="${i}" tabindex="0" role="button" aria-label="Verschieben (Pfeiltasten hoch/runter)" title="Ziehen zum Verschieben">≡</span>` : ''}</div>`).join('');
+  $('files').querySelectorAll('.grip').forEach(grip);
+  $('reorderHint').hidden = files.length < 2;
   $('files').querySelectorAll('.minus').forEach(b => b.onclick = () => { files.splice(+b.dataset.i, 1); render(); });
   $('files').querySelectorAll('.nm').forEach(inp => inp.oninput = () => { files[inp.dataset.i].out = inp.value; if (+inp.dataset.i === files.findIndex(x => x.kind)) $('outName').placeholder = inp.value || base(files[inp.dataset.i].f.name); });
   const ok = files.filter(x => x.kind).length;
@@ -142,6 +148,42 @@ function render() {
   $('go').textContent = ok > 1 && !$('merge').checked ? `${ok} PDF-Dateien erstellen` : 'PDF erstellen';
 }
 $('merge').onchange = render;
+
+/* ---------- Reihenfolge: am Griff ≡ ziehen (Maus, Finger, Stift) oder Pfeiltasten ---------- */
+const move = (from, to) => { if (to < 0 || to >= files.length || to === from) return; files.splice(to, 0, files.splice(from, 1)[0]); render(); };
+let busy = false;
+function grip(g) {
+  g.onkeydown = e => {
+    if (busy || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    const i = +g.dataset.i, t = i + (e.key === 'ArrowUp' ? -1 : 1);
+    move(i, t);
+    $('files').querySelector(`.grip[data-i="${Math.max(0, Math.min(files.length - 1, t))}"]`)?.focus();
+  };
+  g.onpointerdown = e => {
+    if (busy || e.button > 0) return;
+    e.preventDefault();
+    const rows = [...$('files').children], row = g.closest('.row'), from = rows.indexOf(row);
+    const mids = rows.map(r => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; });
+    const hgt = row.offsetHeight, y0 = e.clientY;
+    let to = from;
+    g.setPointerCapture(e.pointerId);
+    row.classList.add('lift');
+    rows.forEach(r => { if (r !== row) r.style.transition = 'transform .15s'; });
+    g.onpointermove = ev => {
+      const dy = ev.clientY - y0, y = mids[from] + dy;
+      row.style.transform = `translateY(${dy}px)`;
+      to = mids.filter((m, j) => j !== from && m < y).length;
+      rows.forEach((r, j) => { if (j === from) return; r.style.transform = from < to && j > from && j <= to ? `translateY(${-hgt}px)` : to < from && j >= to && j < from ? `translateY(${hgt}px)` : ''; });
+    };
+    g.onpointerup = g.onpointercancel = () => {
+      g.onpointermove = g.onpointerup = g.onpointercancel = null;
+      rows.forEach(r => { r.style.transform = ''; r.style.transition = ''; });
+      row.classList.remove('lift');
+      if (to !== from) move(from, to);
+    };
+  };
+}
 
 /* ---------- Umwandeln: jede Datei → Seiten in einem PDF-Dokument ---------- */
 const { PDFDocument } = PDFLib;
@@ -239,7 +281,7 @@ async function save(name, bytes) {
 let results = [];
 $('go').onclick = async () => {
   const todo = files.filter(x => x.kind), merge = $('merge').checked && todo.length > 1;
-  $('go').disabled = true; $('bar').hidden = false; $('done').innerHTML = ''; results = [];
+  busy = true; $('go').disabled = true; $('bar').hidden = false; $('done').innerHTML = ''; results = [];
   const bar = $('bar').firstElementChild;
   let pdf = merge ? await PDFDocument.create() : null, n = 0;
   for (const x of todo) {
@@ -256,7 +298,7 @@ $('go').onclick = async () => {
     bar.style.width = (++n / todo.length * 100) + '%'; render(); $('go').disabled = true;
   }
   if (merge && pdf.getPageCount()) results.push({ name: (safe($('outName').value || $('outName').placeholder) || 'Zusammengefasst') + '.pdf', bytes: await pdf.save() });
-  $('go').disabled = false;
+  $('go').disabled = false; busy = false;
   $('done').innerHTML = results.length
     ? `<h2>Fertig</h2><div class="list">${results.map((r, i) => `<div class="row"><span class="tag">PDF</span><span class="name">${esc(r.name)}</span><span class="st">${Math.ceil(r.bytes.length / 1024)} KB</span><button data-i="${i}">Sichern</button></div>`).join('')}</div>`
     : '<p class="foot" style="color:var(--red)">Keine Datei ließ sich umwandeln.</p>';
